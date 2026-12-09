@@ -1109,9 +1109,9 @@
         };
 
         /* ============================================================================
-           IMPORTATION & ANALYSE ROBUSTE DU FICHIER EXCEL PRONOTE (ABS PROFS.xlsx)
-           Gère : en-têtes décalés, dates texte françaises (Mercredi 09/12/2026),
-           variantes de colonnes, sous-totaux intermédiaires, et remplacements.
+           IMPORTATION PAR TABLEAU 2D (COLONNES A, B, C, D, E, F, G) SANS DÉCALAGE UTC
+           Résout : en-têtes fusionnés/décalés Google Sheets, dates JJ/MM/AAAA
+           décalées d'un jour par UTC, et formats de temps PRONOTE.
            ============================================================================ */
         function normalizeHeaderKey(key) {
             return String(key || '')
@@ -1121,26 +1121,6 @@
                 .replace(/\s+/g, ' ')
                 .trim()
                 .toLowerCase();
-        }
-
-        function getExcelFieldValue(row, candidates) {
-            const normCandidates = candidates.map(c => normalizeHeaderKey(c));
-            const keys = Object.keys(row);
-            // 1. Correspondance exacte normalisée
-            for (let key of keys) {
-                const normKey = normalizeHeaderKey(key);
-                if (normCandidates.includes(normKey)) {
-                    return row[key];
-                }
-            }
-            // 2. Correspondance partielle (ex: "heure de debut" contient "debut")
-            for (let key of keys) {
-                const normKey = normalizeHeaderKey(key);
-                if (normCandidates.some(c => normKey.startsWith(c) || normKey.includes(c))) {
-                    return row[key];
-                }
-            }
-            return '';
         }
 
         function parsePronoteOutcome(rawOutcome) {
@@ -1205,21 +1185,11 @@
             const dayNamesMap = { 1: 'Lundi', 2: 'Mardi', 3: 'Mercredi', 4: 'Jeudi', 5: 'Vendredi', 6: 'Samedi', 0: 'Dimanche' };
             if (!rawDate && rawDate !== 0) return { formatted: '', dayName: '', iso: '' };
 
-            if (rawDate instanceof Date && !isNaN(rawDate.getTime())) {
-                const y = rawDate.getFullYear();
-                const m = String(rawDate.getMonth() + 1).padStart(2, '0');
-                const d = String(rawDate.getDate()).padStart(2, '0');
-                return {
-                    formatted: `${d}/${m}/${y}`,
-                    dayName: dayNamesMap[rawDate.getDay()] || '',
-                    iso: `${y}-${m}-${d}`
-                };
-            }
-
-            if (typeof rawDate === 'number') {
+            // Nombre série Excel (ex: 46365 -> 09/12/2026) — calcul en midi local (12:00) pour éviter tout décalage UTC
+            if (typeof rawDate === 'number' && rawDate > 20000) {
                 const parsed = XLSX.SSF.parse_date_code(rawDate);
                 if (parsed) {
-                    const jsDate = new Date(parsed.y, parsed.m - 1, parsed.d);
+                    const jsDate = new Date(parsed.y, parsed.m - 1, parsed.d, 12, 0, 0);
                     const y = parsed.y;
                     const m = String(parsed.m).padStart(2, '0');
                     const d = String(parsed.d).padStart(2, '0');
@@ -1234,29 +1204,16 @@
             const str = String(rawDate).trim();
             const explicitDay = extractFrenchDayName(str);
 
-            // Format ISO AAAA-MM-JJ (partout dans la chaîne)
-            const isoMatch = str.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
-            if (isoMatch) {
-                const y = parseInt(isoMatch[1], 10);
-                const m = parseInt(isoMatch[2], 10);
-                const d = parseInt(isoMatch[3], 10);
-                const jsDate = new Date(y, m - 1, d);
-                return {
-                    formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
-                    dayName: explicitDay || dayNamesMap[jsDate.getDay()] || '',
-                    iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-                };
-            }
-
-            // Format français JJ/MM/AAAA ou JJ.MM.AAAA (même précédé de "Mercredi " ou "mer. ")
+            // Format français JJ/MM/AAAA ou JJ.MM.AAAA (prioritaire en France !)
             const slashFullMatch = str.match(/(\d{1,2})[\/\.](\d{1,2})[\/\.](\d{2,4})/);
             if (slashFullMatch) {
                 let d = parseInt(slashFullMatch[1], 10);
                 let m = parseInt(slashFullMatch[2], 10);
                 let y = parseInt(slashFullMatch[3], 10);
                 if (y < 100) y += 2000;
+                // Si Format US MM/JJ/AAAA (ex: 12/09/2026 pour 9 déc quand formatted en anglais)
                 if (m > 12 && d <= 12) { const tmp = d; d = m; m = tmp; }
-                const jsDate = new Date(y, m - 1, d);
+                const jsDate = new Date(y, m - 1, d, 12, 0, 0);
                 return {
                     formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
                     dayName: explicitDay || dayNamesMap[jsDate.getDay()] || '',
@@ -1264,13 +1221,27 @@
                 };
             }
 
-            // Format court JJ/MM sans année (ex: "mer. 09/12")
+            // Format ISO AAAA-MM-JJ
+            const isoMatch = str.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+            if (isoMatch) {
+                const y = parseInt(isoMatch[1], 10);
+                const m = parseInt(isoMatch[2], 10);
+                const d = parseInt(isoMatch[3], 10);
+                const jsDate = new Date(y, m - 1, d, 12, 0, 0);
+                return {
+                    formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
+                    dayName: explicitDay || dayNamesMap[jsDate.getDay()] || '',
+                    iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+                };
+            }
+
+            // Format court JJ/MM sans année
             const slashShortMatch = str.match(/(\d{1,2})[\/\.](\d{1,2})/);
             if (slashShortMatch) {
                 const d = parseInt(slashShortMatch[1], 10);
                 const m = parseInt(slashShortMatch[2], 10);
                 const y = new Date().getFullYear();
-                const jsDate = new Date(y, m - 1, d);
+                const jsDate = new Date(y, m - 1, d, 12, 0, 0);
                 return {
                     formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
                     dayName: explicitDay || dayNamesMap[jsDate.getDay()] || '',
@@ -1278,7 +1249,7 @@
                 };
             }
 
-            // Format mois en lettres (ex: "09 déc. 2026" ou "9 décembre 2026")
+            // Format mois en lettres (ex: "09 déc. 2026")
             const monthsMap = {
                 'janv': 1, 'janvier': 1, 'fevr': 2, 'fevrier': 2, 'mars': 3,
                 'avr': 4, 'avril': 4, 'mai': 5, 'juin': 6, 'juil': 7, 'juillet': 7,
@@ -1293,7 +1264,7 @@
                 if (mKey) {
                     const m = monthsMap[mKey];
                     const y = textMonthMatch[3] ? parseInt(textMonthMatch[3], 10) : new Date().getFullYear();
-                    const jsDate = new Date(y, m - 1, d);
+                    const jsDate = new Date(y, m - 1, d, 12, 0, 0);
                     return {
                         formatted: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
                         dayName: explicitDay || dayNamesMap[jsDate.getDay()] || '',
@@ -1305,14 +1276,13 @@
             return { formatted: str, dayName: explicitDay, iso: '' };
         }
 
-        function durationToMinutes(dureeStr) {
-            if (dureeStr === null || dureeStr === undefined || dureeStr === '') return 60;
-            if (typeof dureeStr === 'number') {
-                // Si Excel stocke une durée en fraction de jour (ex: 0.041666 = 1h)
-                if (dureeStr > 0 && dureeStr < 1) return Math.round(dureeStr * 24 * 60);
-                return Math.round(dureeStr);
+        function durationToMinutes(dureeVal) {
+            if (dureeVal === null || dureeVal === undefined || dureeVal === '') return 60;
+            if (typeof dureeVal === 'number') {
+                if (dureeVal > 0 && dureeVal < 1) return Math.round(dureeVal * 24 * 60);
+                return Math.round(dureeVal);
             }
-            const clean = String(dureeStr).toLowerCase().trim();
+            const clean = String(dureeVal).toLowerCase().trim();
             const match = clean.match(/^(\d+)\s*h\s*(\d*)$/);
             if (match) {
                 const h = parseInt(match[1], 10) || 0;
@@ -1328,24 +1298,6 @@
             return `${String(h).padStart(2, '0')}h${String(m).padStart(2, '0')}`;
         }
 
-        function extractRowsWithDynamicHeader(worksheet) {
-            // Lit en tableau 2D pour détecter la vraie ligne d'en-tête même s'il y a un titre PRONOTE au-dessus
-            const matrix = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
-            let headerRowIdx = 0;
-
-            for (let i = 0; i < Math.min(matrix.length, 15); i++) {
-                const rowVals = (matrix[i] || []).map(v => normalizeHeaderKey(v));
-                const hasProfCol = rowVals.some(v => v.includes('professeur') || v.includes('enseignant') || v === 'prof');
-                const hasTimeOrDateCol = rowVals.some(v => v.includes('debut') || v.includes('date') || v.includes('matiere') || v.includes('classe'));
-                if (hasProfCol && hasTimeOrDateCol) {
-                    headerRowIdx = i;
-                    break;
-                }
-            }
-
-            return XLSX.utils.sheet_to_json(worksheet, { range: headerRowIdx, defval: '' });
-        }
-
         function handleAbsentProfsImport(e) {
             const file = e.target.files[0];
             if (!file) return;
@@ -1354,66 +1306,111 @@
             reader.onload = function(evt) {
                 try {
                     const data = new Uint8Array(evt.target.result);
-                    const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+                    // cellDates: false pour récupérer la valeur brute ou formatée sans décalage fuseau horaire UTC
+                    const workbook = XLSX.read(data, { type: 'array', cellDates: false });
                     const firstSheetName = workbook.SheetNames[0];
                     const worksheet = workbook.Sheets[firstSheetName];
-                    const rawJson = extractRowsWithDynamicHeader(worksheet);
+
+                    // Lecture en matrice 2D (tableaux de cellules [col0, col1, col2, ...])
+                    // raw: false lit le texte exact affiché par Excel/Sheets ("09/12/2026", "09h00", "1h00")
+                    const rows2D = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: false });
+                    // On garde aussi raw: true en parallèle pour les dates/heures numériques si besoin
+                    const rows2DRaw = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: true });
+
+                    // Mapping par défaut PRONOTE (Colonnes A=0, B=1, C=2, D=3, E=4, F=5, G=6)
+                    let colMap = {
+                        prof: 0,
+                        matiere: 1,
+                        classe: 2,
+                        duree: 3,
+                        date: 4,
+                        debut: 5,
+                        outcome: 6
+                    };
+                    let startRow = 0;
+
+                    // Recherche d'une éventuelle ligne d'en-tête dans les 15 premières lignes
+                    for (let r = 0; r < Math.min(rows2D.length, 15); r++) {
+                        const cells = (rows2D[r] || []).map(c => normalizeHeaderKey(c));
+                        const profIdx = cells.findIndex(c => c === 'professeur' || c === 'enseignant' || c === 'prof');
+                        if (profIdx !== -1) {
+                            colMap.prof = profIdx;
+                            const matIdx = cells.findIndex(c => c.includes('matiere') || c.includes('discipline'));
+                            const clsIdx = cells.findIndex(c => c.includes('classe') || c.includes('groupe'));
+                            const durIdx = cells.findIndex(c => c.includes('duree'));
+                            const datIdx = cells.findIndex(c => c === 'date' || c.includes('date'));
+                            const debIdx = cells.findIndex(c => c.includes('debut') || c === 'heure');
+                            const outIdx = cells.findIndex(c => c.includes('donne lieu') || c.includes('suite') || c.includes('remplacement'));
+
+                            if (matIdx !== -1) colMap.matiere = matIdx;
+                            if (clsIdx !== -1) colMap.classe = clsIdx;
+                            if (durIdx !== -1) colMap.duree = durIdx;
+                            if (datIdx !== -1) colMap.date = datIdx;
+                            if (debIdx !== -1) colMap.debut = debIdx;
+                            if (outIdx !== -1) colMap.outcome = outIdx;
+
+                            startRow = r + 1;
+                            break;
+                        }
+                    }
 
                     const parsedAbsences = [];
                     let replacedCount = 0;
 
-                    for (const row of rawJson) {
-                        const profRaw = String(getExcelFieldValue(row, ['professeur', 'enseignant', 'prof', 'nom']) || '').trim();
+                    for (let r = startRow; r < rows2D.length; r++) {
+                        const row = rows2D[r] || [];
+                        const rowRaw = rows2DRaw[r] || [];
+
+                        const profRaw = String(row[colMap.prof] || '').trim();
                         if (!profRaw) continue;
 
-                        const profLower = profRaw.toLowerCase();
-                        // Ignore les lignes de total/sous-total sans couper la boucle
-                        if (profLower === 'total' || profLower.startsWith('total ') || profLower.startsWith('sous-total')) {
+                        const profNorm = normalizeHeaderKey(profRaw);
+                        // Ignore l'en-tête s'il n'a pas été détecté plus haut et les lignes de total
+                        if (
+                            profNorm === 'professeur' ||
+                            profNorm === 'enseignant' ||
+                            profNorm === 'total' ||
+                            profNorm.startsWith('total ') ||
+                            profNorm.startsWith('sous-total')
+                        ) {
                             continue;
                         }
 
-                        const matiere = String(getExcelFieldValue(row, ['matière', 'matiere', 'discipline']) || '').trim();
-                        const rawClasse = getExcelFieldValue(row, ['classe', 'classes', 'groupe', 'groupes']);
-                        const dureeRaw = getExcelFieldValue(row, ['durée', 'duree']);
-                        const duree = String(dureeRaw || '1h00').trim();
-                        const rawDate = getExcelFieldValue(row, ['date', 'jour']);
-                        const rawDebut = getExcelFieldValue(row, ['début', 'debut', 'heure', 'creneau', 'créneau']);
-                        const outcomeCol = getExcelFieldValue(row, [
-                            'a donné lieu à...',
-                            'a donné lieu à…',
-                            'a donné lieu à',
-                            'a donne lieu a...',
-                            'a donne lieu a',
-                            'suite donnée',
-                            'remplacement',
-                            'état',
-                            'etat'
-                        ]);
+                        const matiere = String(row[colMap.matiere] || '').trim();
+                        const rawClasse = row[colMap.classe] || '';
+                        const dureeText = String(row[colMap.duree] || '1h00').trim();
+                        const dureeRaw = rowRaw[colMap.duree];
 
-                        const parsedOutcome = parsePronoteOutcome(outcomeCol);
-                        const classInfo = formatPronoteClass(rawClasse);
-                        const dateInfo = parseExcelDateCell(rawDate);
-
-                        // Gestion du début (string "09h00", "09:00", "09h00 - 10h00", ou fraction décimale Excel)
-                        let debutStr = '';
-                        let startMin = 0;
-                        if (typeof rawDebut === 'number' && rawDebut > 0 && rawDebut < 1) {
-                            startMin = Math.round(rawDebut * 24 * 60);
-                            debutStr = minutesToHHhMM(startMin);
-                        } else if (rawDebut instanceof Date && !isNaN(rawDebut.getTime())) {
-                            startMin = (rawDebut.getHours() * 60) + rawDebut.getMinutes();
-                            debutStr = minutesToHHhMM(startMin);
-                        } else {
-                            debutStr = String(rawDebut || '').trim();
-                            // Si format plage "09h00 - 10h00", extrait le début
-                            const rangePart = debutStr.split(/[-–]/)[0].trim();
-                            startMin = rangePart ? timeToMinutes(rangePart) : 0;
-                            if (startMin > 0 && !debutStr.includes('-')) {
-                                debutStr = minutesToHHhMM(startMin);
-                            }
+                        // Date : on essaie d'abord la cellule brute (nombre Excel exact), sinon le texte affiché
+                        const dateCellRaw = rowRaw[colMap.date];
+                        const dateCellText = row[colMap.date];
+                        let dateInfo = parseExcelDateCell(dateCellText);
+                        if (!dateInfo.dayName && typeof dateCellRaw === 'number') {
+                            dateInfo = parseExcelDateCell(dateCellRaw);
                         }
 
-                        const durMin = durationToMinutes(dureeRaw);
+                        // Début : texte affiché ("09h00") ou nombre Excel
+                        const debutCellText = String(row[colMap.debut] || '').trim();
+                        const debutCellRaw = rowRaw[colMap.debut];
+                        let debutStr = debutCellText;
+                        let startMin = 0;
+
+                        if (debutCellText) {
+                            const rangePart = debutCellText.split(/[-–]/)[0].trim();
+                            startMin = timeToMinutes(rangePart);
+                            if (startMin > 0 && !debutCellText.includes('-')) {
+                                debutStr = minutesToHHhMM(startMin);
+                            }
+                        } else if (typeof debutCellRaw === 'number' && debutCellRaw > 0 && debutCellRaw < 1) {
+                            startMin = Math.round(debutCellRaw * 24 * 60);
+                            debutStr = minutesToHHhMM(startMin);
+                        }
+
+                        const outcomeCol = row[colMap.outcome] || '';
+                        const parsedOutcome = parsePronoteOutcome(outcomeCol);
+                        const classInfo = formatPronoteClass(rawClasse);
+
+                        const durMin = durationToMinutes(dureeText || dureeRaw);
                         const endMin = startMin > 0 ? startMin + durMin : 0;
                         const finStr = endMin > 0 ? minutesToHHhMM(endMin) : '';
 
@@ -1424,7 +1421,7 @@
                             matiere,
                             classe: classInfo.short,
                             classeComplete: classInfo.full,
-                            duree,
+                            duree: dureeText || '1h00',
                             durMin,
                             date: dateInfo.formatted,
                             dateIso: dateInfo.iso,
@@ -1444,7 +1441,7 @@
                     appState.absentProfs = parsedAbsences;
                     saveState();
                     updateAbsentProfsBadge();
-                    showToast(`${parsedAbsences.length} créneau(x) importé(s) (${replacedCount} remplacé(s)).`);
+                    showToast(`${parsedAbsences.length} ligne(s) importée(s) (${replacedCount} remplacé(s)).`);
                     openAbsentProfsModal('realtime');
                 } catch (err) {
                     console.error(err);
